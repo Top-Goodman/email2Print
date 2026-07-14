@@ -76,8 +76,7 @@ async def dashboard(request: Request):
     last_print = jobs[-1]["timestamp"][:19].replace("T", " ") if jobs else "—"
     recent  = list(reversed(jobs[-10:]))
     rate    = round(success / total * 100) if total else 0
-    return templates.TemplateResponse("dashboard.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "dashboard.html", {
         "total": total, "success": success, "failed": failed,
         "last_print": last_print, "recent": recent, "rate": rate,
         "active_page": "dashboard",
@@ -95,8 +94,7 @@ async def job_history(request: Request, page: int = 1, status: str = "", sender:
     total_pages = max(1, (len(jobs) + per_page - 1) // per_page)
     page = max(1, min(page, total_pages))
     paginated = jobs[(page - 1) * per_page: page * per_page]
-    return templates.TemplateResponse("jobs.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "jobs.html", {
         "jobs": paginated, "page": page, "total_pages": total_pages,
         "filter_status": status, "filter_sender": sender,
         "active_page": "jobs",
@@ -107,8 +105,7 @@ async def job_history(request: Request, page: int = 1, status: str = "", sender:
 async def tmpl_manager(request: Request):
     active = _active_template()
     tpls = [_template_entry(name, active) for name in _list_print_templates()]
-    return templates.TemplateResponse("templates.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "templates.html", {
         "templates": tpls,
         "active": active,
         "active_page": "templates",
@@ -181,8 +178,8 @@ async def delete_template(name: str):
 
 @app.get("/logs", response_class=HTMLResponse)
 async def log_viewer(request: Request):
-    return templates.TemplateResponse("logs.html", {
-        "request": request, "active_page": "logs",
+    return templates.TemplateResponse(request, "logs.html", {
+        "active_page": "logs",
     })
 
 
@@ -220,12 +217,11 @@ async def settings_page(request: Request):
     printer_status = "unknown"
     try:
         result = subprocess.run(["lpstat", "-p"], capture_output=True, text=True, timeout=5)
-        printer_status = result.stdout or result.stderr or "No output"
+        printer_status = result.stdout.strip() or result.stderr.strip() or "No printers configured"
     except Exception as exc:
         printer_status = str(exc)
 
-    return templates.TemplateResponse("settings.html", {
-        "request": request,
+    return templates.TemplateResponse(request, "settings.html", {
         "env": env_vals,
         "printer_status": printer_status,
         "active_page": "settings",
