@@ -174,3 +174,21 @@ def test_english_and_spanish_templates(env):
     JobTracker(cfg, db, LOG, client=FakeIPP({1: 9, 2: 9, 3: 9})).tick()
     assert [m.subject.split(":")[0] for m in box] == ["Printed", "Impreso", "Printed"]
     assert [m.lang for m in box] == ["en", "es", "en"]
+
+
+def test_confirmation_retried_when_smtp_fails(env, monkeypatch):
+    cfg, db, _, _ = env
+    cfg.admin_email = "admin@example.test"
+    calls = []
+    monkeypatch.setattr("app.mailer.send_mail", lambda c, to, *a, **k: calls.append(to) or False)
+    handle(Processor(cfg, db, LOG), td.mail_pdfs(ALICE, "t", 1))
+    tracker = JobTracker(cfg, db, LOG, client=FakeIPP({1: 8}))
+    t0 = datetime.now()
+    tracker.tick(now=t0)
+    assert calls == [ALICE, "admin@example.test"]
+    tracker.tick(now=t0 + timedelta(seconds=10))
+    assert len(calls) == 2  # backoff: no retry yet
+    monkeypatch.setattr("app.mailer.send_mail", lambda c, to, *a, **k: calls.append(to) or True)
+    tracker.tick(now=t0 + timedelta(seconds=61))
+    assert calls[2:] == [ALICE]  # retried, admin alert not repeated
+    assert db.waiting_mails() == []

@@ -24,7 +24,9 @@ CREATE TABLE IF NOT EXISTS mails (
     status           TEXT,      -- waiting | confirmed | rejected | error
     reason           TEXT DEFAULT '',
     template         TEXT DEFAULT '',
-    confirmed_at     TEXT
+    confirmed_at     TEXT,
+    send_attempts    INTEGER DEFAULT 0,
+    next_attempt_at  TEXT
 );
 CREATE TABLE IF NOT EXISTS jobs (
     id             TEXT PRIMARY KEY,
@@ -62,6 +64,10 @@ class DB:
         with self.conn() as c:
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(mails)")}
+            for col, typ in (("send_attempts", "INTEGER DEFAULT 0"), ("next_attempt_at", "TEXT")):
+                if col not in cols:  # databases created by earlier builds
+                    c.execute(f"ALTER TABLE mails ADD COLUMN {col} {typ}")
 
     @contextmanager
     def conn(self):
@@ -120,6 +126,11 @@ class DB:
         with self.conn() as c:
             c.execute("UPDATE mails SET status=?, confirmed_at=COALESCE(?, confirmed_at) WHERE id=?",
                       (status, now() if confirmed else None, mail_id))
+
+    def defer_mail(self, mail_id: str, attempts: int, next_attempt_at: str):
+        with self.conn() as c:
+            c.execute("UPDATE mails SET send_attempts=?, next_attempt_at=? WHERE id=?",
+                      (attempts, next_attempt_at, mail_id))
 
     def get_mail(self, mail_id: str) -> dict | None:
         with self.conn() as c:

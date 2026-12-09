@@ -24,6 +24,7 @@ from app.templates_engine import build_context, render_confirmation
 
 # Mail outcome codes for the IMAP layer
 ACCEPTED, DUPLICATE, REJECTED = "accepted", "duplicate", "rejected"
+MAX_SEND_ATTEMPTS = 8  # retries with 1, 2, 4, ... 60 min backoff (~4 h in total)
 
 
 def active_template(cfg) -> str:
@@ -157,6 +158,8 @@ class JobTracker(threading.Thread):
 
     def _check_mail(self, mail: dict, now: datetime) -> None:
         cfg = self.cfg
+        if mail.get("next_attempt_at") and datetime.fromisoformat(mail["next_attempt_at"]) > now:
+            return  # confirmation could not be sent, waiting for the next retry
         jobs = self.db.jobs_for_mail(mail["id"])
         timed_out = now - datetime.fromisoformat(mail["received_at"]) >= timedelta(seconds=cfg.print_timeout)
         open_jobs = 0
@@ -188,10 +191,12 @@ class JobTracker(threading.Thread):
                     self.db.update_job(j["id"], cups_state=st.name)
                 open_jobs += 1
         if open_jobs == 0:
-            self.finalize(mail)
+            self.finalize(mail, now)
 
-    def finalize(self, mail: dict) -> None:
+    def finalize(self, mail: dict, now: datetime | None = None) -> None:
         cfg, log = self.cfg, self.log
+        now = now or datetime.now()
+        attempts = mail.get("send_attempts") or 0
         jobs = [_job_view(j) for j in self.db.jobs_for_mail(mail["id"])]
         ctx = build_context(sender=mail["sender"], subject=mail["subject"], printer=cfg.printer_name,
                             mail_id=mail["id"], timestamp=mail["received_at"], jobs=jobs,
@@ -205,12 +210,14 @@ class JobTracker(threading.Thread):
                 subject = f"{cfg.confirm_subject}: {mail['subject']}"
             subject = subject or f"Print job: {mail['subject']}"
             c = ctx["counts"]
-            mailer.send_mail(cfg, mail["sender"], subject, body, log, in_reply_to=mail.get("message_id") or "",
+            sent = mailer.send_mail(cfg, mail["sender"], subject, body, log, in_reply_to=mail.get("message_id") or "",
                              lang=lang, headers={"X-Mail2Print-Status":
                                                  f"printed={c['success']}; failed={c['failed']}; "
                                                  f"skipped={c['skipped']}; unknown={c['unknown']}"})
+        else:
+            sent = True
         problems = [j for j in jobs if j["status"] in ("failed", "unknown")]
-        if problems:
+        if problems and attempts == 0:  # only once, not on every retry
             mailer.send_admin_alert(cfg, mail, problems, log)
             mailer.notify_webhook(cfg, {
                 "title": "mail2print: print problem", "sender": mail["sender"], "subject": mail["subject"],
@@ -218,4 +225,11 @@ class JobTracker(threading.Thread):
                 "message": "; ".join(f"{p['filename']}: {p['status']} ({p['reason']})" for p in problems),
                 "jobs": problems,
             }, log)
-        self.db.set_mail_status(mail["id"], "confirmed", confirmed=True)
+        if not sent and attempts + 1 < MAX_SEND_ATTEMPTS:
+            delay = min(60 * 2 ** attempts, 3600)
+            self.db.defer_mail(mail["id"], attempts + 1, (now + timedelta(seconds=delay)).isoformat(timespec="seconds"))
+            log.warning("Confirmation for mail %s not sent, retry %d in %ds", mail["id"], attempts + 1, delay)
+            return
+        if not sent:
+            log.error("Giving up sending the confirmation for mail %s", mail["id"])
+        self.db.set_mail_status(mail["id"], "confirmed" if sent else "send_failed", confirmed=sent)
