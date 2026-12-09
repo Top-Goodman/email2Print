@@ -69,13 +69,14 @@ def test_aborted_and_canceled_are_failures(env):
 def test_timeout_reports_unknown_not_success(env):
     cfg, db, _, box = env
     handle(Processor(cfg, db, LOG), td.mail_pdfs(ALICE, "t", 1))
-    ipp = FakeIPP({1: 3}, printer_state=5, printer_message="printer offline")
+    ipp = FakeIPP({1: 3}, printer_state=5, printer_message="filter noise")
+    ipp.reasons = ["paused"]
     tracker = JobTracker(cfg, db, LOG, client=ipp)
     tracker.tick()
     assert box == []
     tracker.tick(now=datetime.now() + timedelta(seconds=cfg.print_timeout + 1))
     assert box[0].headers["X-Mail2Print-Status"] == "printed=0; failed=0; skipped=0; unknown=1"
-    assert "printer offline" in box[0].body
+    assert "printer stopped (paused): filter noise" in box[0].body
     assert box[0].subject.startswith("Druckstatus unklar")
 
 
@@ -192,3 +193,13 @@ def test_confirmation_retried_when_smtp_fails(env, monkeypatch):
     tracker.tick(now=t0 + timedelta(seconds=61))
     assert calls[2:] == [ALICE]  # retried, admin alert not repeated
     assert db.waiting_mails() == []
+
+
+def test_printer_detail_hides_filter_noise():
+    from app.printer import JobState
+    from app.processor import printer_detail
+    st = JobState(3, "pending")
+    noisy = {"state": "stopped", "reasons": ["paused"], "message": "ppdFilterEmitJCL: Filter function (PID 1) started."}
+    assert printer_detail(st, noisy) == "CUPS: pending; printer stopped (paused)"
+    admin = {"state": "stopped", "reasons": ["paused"], "message": "Toner wird getauscht"}
+    assert printer_detail(st, admin).endswith(": Toner wird getauscht")

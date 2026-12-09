@@ -37,7 +37,8 @@ class FakeIPP:
 
     def get_printer(self, printer):
         from app.ipp import IPPResponse
-        return IPPResponse(0, {"printer-state": self.printer_state, "printer-state-reasons": "none",
+        return IPPResponse(0, {"printer-state": self.printer_state,
+                               "printer-state-reasons": getattr(self, "reasons", None) or "none",
                                "printer-state-message": self.printer_message, "printer-is-accepting-jobs": True})
 
 

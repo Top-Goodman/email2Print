@@ -12,6 +12,7 @@ Waiting for the printer therefore never blocks fetching the next mails.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -131,6 +132,24 @@ class Processor:
 
 
 # ── step 3 ───────────────────────────────────────────────────────────────────
+def printer_detail(st, pstate: dict) -> str:
+    """Short, sender-friendly explanation why a job did not finish."""
+    detail = f"CUPS: {st.name}" + (f" ({st.error})" if st.error else "")
+    if pstate.get("state"):
+        detail += f"; printer {pstate['state']}"
+        reasons = pstate.get("reasons") or []
+        if reasons:
+            detail += f" ({', '.join(reasons)})"
+        # printer-state-message is usually the last filter log line (noise);
+        # it is meaningful when an admin paused the queue with a reason.
+        msg = pstate.get("message") or ""
+        if "paused" in reasons and msg and not re.search(r"PID|filter", msg, re.IGNORECASE):
+            detail += f": {msg}"
+    elif pstate.get("error"):
+        detail += f"; printer: {pstate['error']}"
+    return detail
+
+
 def _job_view(j: dict) -> dict:
     return {"filename": j["filename"], "status": j["status"], "reason": j.get("reason") or "",
             "detail": j.get("error") or "", "cups_job_id": j.get("cups_job_id")}
@@ -180,9 +199,7 @@ class JobTracker(threading.Thread):
                 self.db.update_job(j["id"], status="unknown", reason="state_unknown", error=st.error)
             elif timed_out:
                 pstate = printer.get_printer_state(self.client, cfg.printer_name)
-                detail = f"CUPS: {st.name}" + (f" ({st.error})" if st.error else "")
-                if pstate.get("state") == "stopped" or pstate.get("message"):
-                    detail += f"; printer {pstate.get('state')}: {pstate.get('message', '')}".rstrip(": ")
+                detail = printer_detail(st, pstate)
                 self.db.update_job(j["id"], status="unknown", reason="timeout", cups_state=st.name, error=detail)
                 self.log.warning("Job %s (%s) not finished after %ss: %s", j["cups_job_id"], j["filename"],
                                  cfg.print_timeout, detail)
