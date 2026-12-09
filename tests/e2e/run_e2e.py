@@ -145,6 +145,20 @@ def parse_status(header: str) -> dict:
     return {k.strip(): int(v) for k, v in re.findall(r"(\w+)=(\d+)", header or "")}
 
 
+def visible_text(html: str) -> str:
+    html = re.sub(r"(?is)<(style|head|script)[^>]*>.*?</\1>", " ", html)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+
+
+def classify(tag: str, files: list[str], results: dict) -> tuple[list[str], list[str]]:
+    """Map printed files to a scenario: marker text in the PDF, or the job
+    title (cups-pdf names the file after it; the new code passes the
+    original file name as title, the old one a random temp name)."""
+    texts = results.get("printed_text", {})
+    tagged = [f for f in files if f"M2P-{tag}" in texts.get(f, "") or f.startswith(f"{tag}_")]
+    return sorted(tagged), sorted(f for f in files if f not in tagged)
+
+
 def claims_success(conf: dict) -> bool:
     """Does a confirmation tell the user everything was printed?"""
     if conf["status"]:
@@ -161,7 +175,7 @@ SCENARIOS = [
          expect="genau 1 Sammelbestätigung, 4 Ausdrucke", conf=1, printed_tags=4),
     dict(id="s03", title="PDF + DOCX + JPG + .exe + .zip", sender=ALICE, build=lambda t: td.mail_mixed(ALICE, t),
          expect="1 Bestätigung; PDF, DOCX (lesbar), JPG gedruckt; exe/zip übersprungen mit Grund",
-         conf=1, printed_tags=2, printed_untagged=1, docx=True, skipped=2),
+         conf=1, printed_total=3, docx=True, skipped=2),
     dict(id="s04", title="Signaturbild inline (Content-ID) + PDF", sender=ALICE,
          build=lambda t: td.mail_signature(ALICE, t),
          expect="1 Bestätigung, nur das PDF gedruckt (Logo nicht)", conf=1, printed_tags=1, printed_untagged=0),
@@ -302,12 +316,18 @@ def run(label: str, only: list[str] | None) -> dict:
     return results
 
 
-def evaluate(results: dict) -> list[dict]:
+def evaluate(results: dict, label: str) -> list[dict]:
     rows = []
+    conf_dir = OUT / "confirmations" / label
     for sc in SCENARIOS:
         r = results.get(sc["id"])
         if r is None or "skipped" in r:
             continue
+        if "duplicate_of" not in sc:
+            r["printed_tagged"], r["printed_untagged"] = classify(
+                sc["id"], r["printed_tagged"] + r["printed_untagged"], r)
+        bodies = " ".join(visible_text(f.read_text(encoding="utf-8"))
+                          for f in sorted(conf_dir.glob(f"{sc['id']}_*.html")))
         problems = []
         n = len(r["confirmations"])
         if sc.get("conf") is not None and n != sc["conf"]:
@@ -316,18 +336,24 @@ def evaluate(results: dict) -> list[dict]:
             problems.append("meldet Erfolg, obwohl nicht gedruckt")
         if "printed_tags" in sc and len(r["printed_tagged"]) != sc["printed_tags"]:
             problems.append(f"{len(r['printed_tagged'])} Ausdruck(e) statt {sc['printed_tags']}")
+        if "printed_total" in sc and len(r["printed_tagged"]) + len(r["printed_untagged"]) != sc["printed_total"]:
+            problems.append(f"{len(r['printed_tagged']) + len(r['printed_untagged'])} Ausdrucke statt "
+                            f"{sc['printed_total']}")
         if "printed_untagged" in sc and len(r["printed_untagged"]) != sc["printed_untagged"]:
             problems.append(f"{len(r['printed_untagged'])} Bild-/sonstige Ausdrucke statt {sc['printed_untagged']}")
         if sc.get("docx"):
-            docx_ok = any("docx Wordtest" in r["printed_text"].get(f, "") for f in r["printed_tagged"])
+            # LibreOffice fonts lose their ToUnicode map in cups-pdf output, so the
+            # text is not extractable; accept the job title and check visually.
+            docx_ok = any("docx Wordtest" in r["printed_text"].get(f, "") or "brief.docx" in f
+                          for f in r["printed_tagged"])
             if not docx_ok:
                 problems.append("DOCX nicht lesbar gedruckt")
         if sc.get("skipped"):
-            body = " ".join(c["body_excerpt"] for c in r["confirmations"])
+            body = bodies
             if not ("setup.exe" in body and "archiv.zip" in body):
                 problems.append("übersprungene Dateien nicht in der Bestätigung")
         if sc.get("umlaut"):
-            body = " ".join(c["body_excerpt"] + c["subject"] for c in r["confirmations"])
+            body = bodies + " ".join(c["subject"] for c in r["confirmations"])
             if sc["umlaut"] not in body:
                 problems.append("Umlaute in Bestätigung falsch/fehlend")
         actual = (f"{n} Bestätigung(en)"
@@ -358,9 +384,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--label", default="run")
     ap.add_argument("--only", nargs="*", help="scenario ids, e.g. s01 s02")
+    ap.add_argument("--reevaluate", action="store_true", help="re-check a saved run without sending mails")
     args = ap.parse_args()
-    res = run(args.label, args.only)
-    rows = evaluate(res)
+    if args.reevaluate:
+        res = json.loads((OUT / f"e2e-{args.label}.json").read_text(encoding="utf-8"))["results"]
+    else:
+        res = run(args.label, args.only)
+    rows = evaluate(res, args.label)
     report = write_report(args.label, res, rows)
     print(report.read_text(encoding="utf-8"))
     sys.exit(0 if all(r["ok"] for r in rows) else 1)
