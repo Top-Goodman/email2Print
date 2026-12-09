@@ -24,7 +24,7 @@
         <div class="flex items-center gap-1.5 min-w-0">
           <span class="font-mono text-xs truncate max-w-[180px] {% if val == '***' %}text-gray-400{% endif %}" title="{{ val }}">{{ val }}</span>
           {% if val != '***' and val != '—' %}
-          <button onclick="copyVal('{{ val }}')" title="Copy"
+          <button onclick="copyVal(this.dataset.val)" data-val="{{ val }}" title="Copy"
             class="shrink-0 p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 text-gray-400 hover:text-gray-600 transition">
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -46,9 +46,27 @@
           d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"/>
       </svg>
       Printer Status
-      <span class="text-xs font-normal text-gray-400">(lpstat -p)</span>
+      <span class="text-xs font-normal text-gray-400">(IPP, queue {{ printer_name }})</span>
     </h2>
-    <pre class="bg-gray-50 dark:bg-gray-800 rounded-xl p-4 text-xs text-gray-600 dark:text-gray-300 overflow-x-auto whitespace-pre-wrap min-h-[120px] font-mono">{{ printer_status }}</pre>
+    {% if printer.error %}
+      <p class="text-sm text-rose-500">{{ printer.error }}</p>
+    {% else %}
+    <dl class="divide-y divide-gray-100 dark:divide-gray-800 text-sm">
+      <div class="flex justify-between py-2"><dt class="text-gray-500">State</dt>
+        <dd><span class="badge-{{ 'success' if printer.state == 'idle' else ('unknown' if printer.state == 'processing' else 'failed') }}">{{ printer.state }}</span></dd></div>
+      <div class="flex justify-between py-2"><dt class="text-gray-500">Accepting jobs</dt><dd>{{ 'yes' if printer.accepting else 'no' }}</dd></div>
+      <div class="flex justify-between py-2 gap-3"><dt class="text-gray-500">Reasons</dt><dd class="text-right font-mono text-xs">{{ printer.reasons|join(', ') or 'none' }}</dd></div>
+      <div class="flex justify-between py-2 gap-3"><dt class="text-gray-500">Message</dt><dd class="text-right text-xs">{{ printer.message or '—' }}</dd></div>
+      <div class="flex justify-between py-2 gap-3"><dt class="text-gray-500">Model</dt><dd class="text-right text-xs">{{ printer.model or '—' }}</dd></div>
+      {% for m in printer.markers %}
+      <div class="flex justify-between py-2"><dt class="text-gray-500">{{ m.name }}</dt><dd>{{ m.level if m.level >= 0 else 'unknown' }}{% if m.level >= 0 %}%{% endif %}</dd></div>
+      {% endfor %}
+    </dl>
+    {% endif %}
+    <p class="text-xs text-gray-400 mt-4">Last successful IMAP poll: {{ heartbeat }}</p>
+    {% for w in warnings %}
+      <p class="text-xs text-amber-600 dark:text-amber-400 mt-2">⚠ {{ w }}</p>
+    {% endfor %}
   </div>
 
 </div>

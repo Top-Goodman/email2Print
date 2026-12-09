@@ -15,6 +15,9 @@
     <option value="">All statuses</option>
     <option value="success" {% if filter_status == 'success' %}selected{% endif %}>Success</option>
     <option value="failed"  {% if filter_status == 'failed'  %}selected{% endif %}>Failed</option>
+    <option value="unknown" {% if filter_status == 'unknown' %}selected{% endif %}>Unknown (timeout)</option>
+    <option value="pending" {% if filter_status == 'pending' %}selected{% endif %}>Pending</option>
+    <option value="skipped" {% if filter_status == 'skipped' %}selected{% endif %}>Skipped</option>
   </select>
   <button type="submit" class="btn-primary">Filter</button>
   {% if filter_status or filter_sender %}
@@ -39,18 +42,15 @@
       <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
         {% for job in jobs %}
         <tr class="hover:bg-gray-50 dark:hover:bg-gray-800/40 transition-colors">
-          <td class="px-4 py-3 font-mono text-xs text-gray-400">{{ job.id[:8] }}&hellip;</td>
-          <td class="px-4 py-3 text-xs whitespace-nowrap text-gray-500">{{ job.timestamp[:19]|replace('T',' ') }}</td>
+          <td class="px-4 py-3 font-mono text-xs text-gray-400">{{ job.id[:8] }}{% if job.cups_job_id %}<div class="text-[10px]">CUPS #{{ job.cups_job_id }}</div>{% endif %}</td>
+          <td class="px-4 py-3 text-xs whitespace-nowrap text-gray-500">{{ (job.timestamp or '')[:19]|replace('T',' ') }}</td>
           <td class="px-4 py-3 max-w-[140px] truncate text-xs">{{ job.sender }}</td>
           <td class="px-4 py-3 max-w-[180px] truncate font-medium text-xs">{{ job.filename }}</td>
           <td class="px-4 py-3 text-xs text-gray-500">{{ job.printer }}</td>
           <td class="px-4 py-3 text-xs text-gray-400">{{ job.template_used }}</td>
           <td class="px-4 py-3">
-            {% if job.status == 'success' %}
-              <span class="badge-success">success</span>
-            {% else %}
-              <span class="badge-failed">failed</span>
-            {% endif %}
+            <span class="badge-{{ job.status if job.status in ['success','failed','skipped','unknown','pending'] else 'failed' }}">{{ {'success':'printed'}.get(job.status, job.status) }}</span>
+            {% if job.reason or job.error %}<div class="text-[11px] text-gray-400 mt-0.5 max-w-[220px] truncate" title="{{ job.reason }} {{ job.error }}">{{ job.reason|replace('_',' ') }}{% if job.error %}: {{ job.error }}{% endif %}</div>{% endif %}
           </td>
         </tr>
         {% else %}

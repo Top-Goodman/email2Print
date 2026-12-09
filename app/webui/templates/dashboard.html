@@ -103,15 +103,11 @@
         <tbody class="divide-y divide-gray-100 dark:divide-gray-800">
           {% for job in recent %}
           <tr class="hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors">
-            <td class="py-2 pr-3 text-xs text-gray-400 whitespace-nowrap">{{ job.timestamp[:16]|replace('T',' ') }}</td>
+            <td class="py-2 pr-3 text-xs text-gray-400 whitespace-nowrap">{{ (job.timestamp or '')[:16]|replace('T',' ') }}</td>
             <td class="py-2 pr-3 text-xs truncate max-w-[120px]">{{ job.sender }}</td>
             <td class="py-2 pr-3 text-xs font-medium truncate max-w-[140px]">{{ job.filename }}</td>
             <td class="py-2">
-              {% if job.status == 'success' %}
-                <span class="badge-success">ok</span>
-              {% else %}
-                <span class="badge-failed">fail</span>
-              {% endif %}
+              <span class="badge-{{ job.status if job.status in ['success','failed','skipped','unknown','pending'] else 'failed' }}">{{ {'success':'printed'}.get(job.status, job.status) }}</span>
             </td>
           </tr>
           {% else %}

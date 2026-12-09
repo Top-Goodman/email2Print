@@ -21,13 +21,17 @@
   <div>
     <h1 class="text-xl font-bold text-gray-900 dark:text-white">Mail Templates</h1>
     <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
-      Edit confirmation emails sent after a print job. Files use <code>.j2</code> extension.
-      Available variables:
-      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">{{ '{{' }} filename {{ '}}' }}</code>
-      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">{{ '{{' }} printer {{ '}}' }}</code>
-      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">{{ '{{' }} sender {{ '}}' }}</code>
-      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">{{ '{{' }} status {{ '}}' }}</code>
-      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">{{ '{{' }} job_id {{ '}}' }}</code>
+      One summary email is sent per incoming mail. Files use the <code>.j2</code> extension (Jinja2, sandboxed).
+      Variables:
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">jobs</code> (list of filename, status, reason, detail)
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">counts</code>
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">overall</code>
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">subject</code>
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">sender</code>
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">printer</code>
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">timestamp</code>
+      <code class="bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded text-xs">mail_id</code>.
+      Set the mail subject with <code class="text-xs">{{ '{%' }} set subject = "..." {{ '%}' }}</code>.
     </p>
   </div>
   <button onclick="openNewModal()" class="btn-primary shrink-0">
@@ -113,7 +117,7 @@
       <button onclick="closePreview()" class="btn-ghost text-xs">Close</button>
     </div>
     <div class="flex-1 overflow-auto p-1">
-      <iframe id="preview-iframe" class="w-full rounded-xl" style="height:500px;border:none;"></iframe>
+      <iframe id="preview-iframe" sandbox="" class="w-full rounded-xl" style="height:500px;border:none;"></iframe>
     </div>
   </div>
 </div>
@@ -152,13 +156,6 @@
 const BASE = '/mail-templates';
 const editors = {};
 
-const RE_JINJA_TAG    = new RegExp('\\{' + '%[\\s\\S]*?%' + '\\}', 'g');
-const RE_VAR_FILENAME = new RegExp('\\{' + '{\\s*filename\\s*' + '\\}\\}', 'g');
-const RE_VAR_PRINTER  = new RegExp('\\{' + '{\\s*printer\\s*'  + '\\}\\}', 'g');
-const RE_VAR_SENDER   = new RegExp('\\{' + '{\\s*sender\\s*'   + '\\}\\}', 'g');
-const RE_VAR_STATUS   = new RegExp('\\{' + '{\\s*status\\s*'   + '\\}\\}', 'g');
-const RE_VAR_JOB_ID   = new RegExp('\\{' + '{\\s*job_id\\s*'   + '\\}\\}', 'g');
-const RE_VAR_TS       = new RegExp('\\{' + '{\\s*timestamp.*?' + '\\}\\}', 'g');
 
 document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('#tpl-list [data-tpl-name]').forEach(async (card) => {
@@ -222,22 +219,21 @@ async function saveTemplateById(domId, urlName, name) {
     body: JSON.stringify({ content: cm.getValue() })
   });
   if (res.ok) showToast('Saved: ' + name, 'success');
-  else showToast('Save failed!', 'error');
+  else { const d = await res.json().catch(() => ({})); showToast(d.error || 'Save failed!', 'error'); }
 }
 
-function previewTemplate(button) {
+async function previewTemplate(button) {
   const domId = button.dataset.domId;
   const cm = editors[domId];
   if (!cm) return;
-  const content = cm.getValue()
-    .replace(RE_VAR_FILENAME, 'document.pdf')
-    .replace(RE_VAR_PRINTER,  'Office Printer')
-    .replace(RE_VAR_SENDER,   'user@example.com')
-    .replace(RE_VAR_STATUS,   'success')
-    .replace(RE_VAR_JOB_ID,   'abc-123-def')
-    .replace(RE_VAR_TS,       '2025-01-01 12:00:00')
-    .replace(RE_JINJA_TAG,    '');
-  document.getElementById('preview-iframe').srcdoc = content;
+  const res = await fetch(BASE + '/preview', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: cm.getValue() })
+  });
+  const data = await res.json();
+  if (!res.ok) { showToast(data.error || 'Preview failed', 'error'); return; }
+  document.getElementById('preview-iframe').srcdoc = data.html;
   document.getElementById('preview-modal').classList.remove('hidden');
 }
 

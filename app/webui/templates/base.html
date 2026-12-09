@@ -114,6 +114,9 @@
     }
     .badge-success,
     .badge-failed,
+    .badge-skipped,
+    .badge-unknown,
+    .badge-pending,
     .badge-active {
       display: inline-flex;
       align-items: center;
@@ -129,6 +132,15 @@
     .badge-failed {
       background: rgb(255 228 230);
       color: rgb(190 24 93);
+    }
+    .badge-skipped {
+      background: rgb(243 244 246);
+      color: rgb(75 85 99);
+    }
+    .badge-unknown,
+    .badge-pending {
+      background: rgb(254 243 199);
+      color: rgb(146 64 14);
     }
     .badge-active {
       background: rgb(224 231 255);
@@ -159,6 +171,15 @@
     html.dark .badge-failed {
       background: rgb(136 19 55 / 0.5);
       color: rgb(251 113 133);
+    }
+    html.dark .badge-skipped {
+      background: rgb(55 65 81 / 0.5);
+      color: rgb(209 213 219);
+    }
+    html.dark .badge-unknown,
+    html.dark .badge-pending {
+      background: rgb(120 53 15 / 0.5);
+      color: rgb(252 211 77);
     }
     html.dark .badge-active {
       background: rgb(49 46 129 / 0.5);
