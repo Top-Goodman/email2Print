@@ -1,208 +1,137 @@
-import imapclient
+"""mail2print worker: polls the IMAP inbox and hands every new mail to the
+Processor. Mails are fetched with BODY.PEEK[] (no implicit \\Seen) and only
+marked/moved after they were handled, one at a time, so a single broken mail
+can neither stop the loop nor make other mails disappear unprinted.
+"""
+from __future__ import annotations
+
 import email
 import os
-import logging
+import ssl
+import sys
 import time
-import json
-import uuid
 from datetime import datetime
-from email.header import decode_header
 
-from app.printer import print_attachment
-from app.mailer import send_confirmation, send_admin_alert
-from app.templates_engine import render_template
+import imapclient
 
-# ── Logging ───────────────────────────────────────────────────────────────────
-os.makedirs("/app/logs", exist_ok=True)
-os.makedirs("/app/data", exist_ok=True)
+from app.config import ConfigError, load_config
+from app.db import DB
+from app.logging_setup import setup_logging
+from app.processor import ACCEPTED, DUPLICATE, REJECTED, JobTracker, Processor
 
-log_formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("email2print")
-logger.setLevel(logging.INFO)
 
-console_handler = logging.StreamHandler()
-console_handler.setFormatter(log_formatter)
-logger.addHandler(console_handler)
+def connect_imap(cfg) -> imapclient.IMAPClient:
+    ctx = ssl.create_default_context()
+    if cfg.imap_security == "ssl":
+        client = imapclient.IMAPClient(cfg.imap_server, port=cfg.imap_port, ssl=True, ssl_context=ctx, timeout=60)
+    else:
+        client = imapclient.IMAPClient(cfg.imap_server, port=cfg.imap_port, ssl=False, timeout=60)
+        if cfg.imap_security == "starttls":
+            client.starttls(ctx)
+    client.login(cfg.email_account, cfg.email_password)
+    return client
 
-file_handler = logging.FileHandler("/app/logs/email2print.log")
-file_handler.setFormatter(log_formatter)
-logger.addHandler(file_handler)
 
-# ── Config ────────────────────────────────────────────────────────────────────
-def _env(name, required=False, default=None):
-    val = os.getenv(name)
-    if not val:
-        if required:
-            raise ValueError(f"Missing required env var: {name}")
-        return default
-    return val
+def ensure_folder(client, name: str) -> None:
+    if name and not client.folder_exists(name):
+        client.create_folder(name)
 
-IMAP_SERVER              = _env("IMAP_SERVER", required=True)
-IMAP_PORT                = int(_env("IMAP_PORT", default=993))
-EMAIL_ACCOUNT            = _env("EMAIL_ACCOUNT", required=True)
-EMAIL_PASSWORD           = _env("EMAIL_PASSWORD", required=True)
-PRINTER_NAME             = _env("PRINTER_NAME", required=True)
-SLEEP_TIME               = int(_env("SLEEP_TIME", default=60))
-ALLOWED_TYPES_RAW        = _env("ALLOWED_ATTACHMENT_TYPES", default="pdf,png,jpg,jpeg,docx")
-ALLOWED_ATTACHMENT_TYPES = [x.strip().lower() for x in ALLOWED_TYPES_RAW.split(",") if x.strip()]
-ALLOWED_RECIPIENTS       = [x.strip().lower() for x in (_env("ALLOWED_RECIPIENTS", default="") or "").split(",") if x.strip()]
-CONFIRM_TEMPLATE         = _env("CONFIRM_TEMPLATE", default="default.html")
-# Admin email receives detailed error reports; optional
-ADMIN_EMAIL              = _env("ADMIN_EMAIL", default="")
 
-JOBS_FILE = "/app/data/jobs.json"
-
-# ── Job persistence ───────────────────────────────────────────────────────────
-def load_jobs():
-    if not os.path.exists(JOBS_FILE):
-        return []
-    with open(JOBS_FILE, "r") as f:
-        try:
-            return json.load(f)
-        except json.JSONDecodeError:
-            return []
-
-def save_job(job: dict):
-    jobs = load_jobs()
-    jobs.append(job)
-    with open(JOBS_FILE, "w") as f:
-        json.dump(jobs, f, indent=2, ensure_ascii=False)
-
-# ── MIME helpers ──────────────────────────────────────────────────────────────
-def decode_mime_words(s):
-    if not s:
-        return ""
-    return "".join(
-        part.decode(enc or "utf-8") if isinstance(part, bytes) else part
-        for part, enc in decode_header(s)
-    )
-
-# ── Email processing ──────────────────────────────────────────────────────────
-def process_email(msg):
-    from_addr = email.utils.parseaddr(msg.get("From"))[1].lower()
-    subject   = decode_mime_words(msg.get("Subject", "(No Subject)"))
-
-    logger.info(f"Processing email | from={from_addr} | subject={subject}")
-
-    if ALLOWED_RECIPIENTS and from_addr not in ALLOWED_RECIPIENTS:
-        logger.warning(f"Sender {from_addr} not in ALLOWED_RECIPIENTS — skipping.")
+def file_message(client, uid: int, folder: str, flags: list[bytes]) -> None:
+    """Mark a handled message and optionally move it to `folder`."""
+    client.add_flags(uid, flags)
+    if not folder:
         return
-
-    attachments_found = False
-    active_template = CONFIRM_TEMPLATE
-
-    # Runtime override set by the WebUI
-    override_file = "/app/data/active_template.txt"
-    if os.path.exists(override_file):
-        with open(override_file) as f:
-            override = f.read().strip()
-            if override:
-                active_template = override
-
-    for part in msg.walk():
-        filename = part.get_filename()
-        if not filename:
-            continue  # Attachment-only mode: skip all body parts
-
-        attachments_found = True
-        filename = decode_mime_words(filename)
-        suffix   = os.path.splitext(filename)[1].lower().lstrip(".")
-        payload  = part.get_payload(decode=True)
-
-        if not payload:
-            logger.warning(f"Attachment '{filename}' has no payload — skipping.")
-            continue
-
-        if ALLOWED_ATTACHMENT_TYPES and suffix not in ALLOWED_ATTACHMENT_TYPES:
-            logger.warning(f"Attachment '{filename}' type .{suffix} not allowed — skipping.")
-            continue
-
-        job_id    = str(uuid.uuid4())[:8]
-        timestamp = datetime.now().isoformat()
-
-        success, error_detail = print_attachment(payload, filename, suffix, PRINTER_NAME, logger)
-        status = "success" if success else "failed"
-
-        job = {
-            "id":            job_id,
-            "timestamp":     timestamp,
-            "sender":        from_addr,
-            "filename":      filename,
-            "printer":       PRINTER_NAME,
-            "status":        status,
-            "template_used": active_template,
-            "error":         error_detail or "",
-        }
-        save_job(job)
-        logger.info(f"Job {job_id} | {filename} | {status}")
-
-        if success:
-            # Send the normal styled confirmation to the original sender
-            body = render_template(active_template, {
-                "sender":    from_addr,
-                "filename":  filename,
-                "printer":   PRINTER_NAME,
-                "timestamp": timestamp,
-                "job_id":    job_id,
-                "status":    status,
-            })
-            send_confirmation(from_addr, body, filename, logger)
-        else:
-            # Send a simple error notice to the original sender
-            send_confirmation(
-                from_addr,
-                _error_body_for_sender(filename),
-                filename,
-                logger,
-                subject_override="Print Job Failed",
-            )
-            # Optionally send a detailed alert to the admin
-            if ADMIN_EMAIL:
-                send_admin_alert(
-                    ADMIN_EMAIL,
-                    from_addr,
-                    filename,
-                    job_id,
-                    error_detail or "Unknown error",
-                    logger,
-                )
-
-    if not attachments_found:
-        logger.info(f"Email from {from_addr} has no attachments — nothing to print.")
+    if client.has_capability("MOVE"):
+        client.move(uid, folder)
+    else:
+        client.copy(uid, folder)
+        client.delete_messages(uid)
+        client.expunge(uid) if client.has_capability("UIDPLUS") else client.expunge()
 
 
-def _error_body_for_sender(filename: str) -> str:
-    """Plain, non-technical error notice sent to the original sender."""
-    return (
-        f"Hello,\n\n"
-        f"Unfortunately an error occurred while processing your print job "
-        f"for the file '{filename}'.\n\n"
-        f"Please check that you sent the correct file type and try again. "
-        f"If the problem persists, contact your administrator.\n\n"
-        f"— email2Print"
-    )
+def poll_once(cfg, processor: Processor, log) -> int:
+    handled = 0
+    with connect_imap(cfg) as client:
+        ensure_folder(client, cfg.imap_printed_folder)
+        ensure_folder(client, cfg.imap_failed_folder)
+        client.select_folder(cfg.imap_folder)
+        uids = client.search(["UNSEEN"])
+        log.info("Found %d unseen message(s)", len(uids))
+        for uid in uids:
+            try:
+                data = client.fetch([uid], ["BODY.PEEK[]"]).get(uid, {})
+                raw = data.get(b"BODY[]")
+                if raw is None:
+                    log.warning("Message %s vanished before it could be fetched", uid)
+                    continue
+                msg = email.message_from_bytes(raw)
+                outcome = processor.handle(msg, raw)
+            except Exception:  # noqa: BLE001 - isolate every mail
+                log.exception("Could not process message uid=%s — moving it aside", uid)
+                try:
+                    file_message(client, uid, cfg.imap_failed_folder, [imapclient.SEEN, imapclient.FLAGGED])
+                except Exception:  # noqa: BLE001
+                    log.exception("Could not flag message uid=%s", uid)
+                continue
+            if outcome in (ACCEPTED, DUPLICATE):
+                file_message(client, uid, cfg.imap_printed_folder, [imapclient.SEEN])
+            elif outcome == REJECTED:
+                file_message(client, uid, cfg.imap_failed_folder, [imapclient.SEEN])
+            handled += 1
+    return handled
 
 
-# ── Main loop ─────────────────────────────────────────────────────────────────
-def main_loop():
+def write_heartbeat(cfg) -> None:
+    tmp = cfg.heartbeat_file + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(datetime.now().isoformat(timespec="seconds"))
+    os.replace(tmp, cfg.heartbeat_file)
+
+
+def main() -> None:
+    try:
+        cfg = load_config()
+    except ConfigError as exc:
+        print(f"[mail2print] configuration error: {exc}", file=sys.stderr)
+        time.sleep(30)  # avoid a hot restart loop under supervisord
+        sys.exit(2)
+
+    os.makedirs(cfg.data_dir, exist_ok=True)
+    log = setup_logging(cfg.log_file)
+    for w in cfg.warnings:
+        log.warning(w)
+
+    db = DB(cfg.db_path)
+    db.migrate_json(os.path.join(cfg.data_dir, "jobs.json"), log)
+    with db.conn() as c:  # mails interrupted mid-processing by a restart
+        c.execute("UPDATE mails SET status='waiting' WHERE status='processing'")
+
+    if not cfg.allowed_senders and not cfg.allow_all_senders:
+        log.error("Refusing to process mail: set ALLOWED_SENDERS (or ALLOW_ALL_SENDERS=true). "
+                  "Mails stay unread in the inbox until then.")
+        while True:
+            time.sleep(3600)
+
+    processor = Processor(cfg, db, log)
+    tracker = JobTracker(cfg, db, log)
+    tracker.start()
+
+    last_prune = 0.0
     while True:
-        logger.info("email2print: checking inbox...")
+        log.info("Checking inbox ...")
         try:
-            with imapclient.IMAPClient(IMAP_SERVER, ssl=True, port=IMAP_PORT) as client:
-                client.login(EMAIL_ACCOUNT, EMAIL_PASSWORD)
-                client.select_folder("INBOX")
-                messages = client.search(["UNSEEN"])
-                logger.info(f"Found {len(messages)} unseen message(s)")
-                for uid, msg_data in client.fetch(messages, "RFC822").items():
-                    msg = email.message_from_bytes(msg_data[b"RFC822"])
-                    process_email(msg)
-                    client.add_flags(uid, [b"\\Seen"])
-        except Exception as exc:
-            logger.error(f"IMAP error: {exc}")
-
-        logger.info(f"Sleeping {SLEEP_TIME}s...")
-        time.sleep(SLEEP_TIME)
+            poll_once(cfg, processor, log)
+            write_heartbeat(cfg)
+        except Exception as exc:  # noqa: BLE001
+            log.error("IMAP error: %s", exc)
+        if time.time() - last_prune > 86400:
+            removed = db.prune(cfg.job_history_days)
+            if removed:
+                log.info("Pruned %d job(s) older than %d days", removed, cfg.job_history_days)
+            last_prune = time.time()
+        time.sleep(cfg.sleep_time)
 
 
 if __name__ == "__main__":
-    main_loop()
+    main()

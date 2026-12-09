@@ -1,71 +1,88 @@
-import os
+"""Outgoing mail (confirmations, admin alerts) and optional webhook."""
+from __future__ import annotations
+
+import json
 import smtplib
+import ssl
+import urllib.request
 from email.message import EmailMessage
+from email.utils import formatdate, make_msgid
 
-SMTP_SERVER     = os.getenv("SMTP_SERVER", "")
-SMTP_PORT       = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USERNAME   = os.getenv("SMTP_USERNAME") or os.getenv("EMAIL_ACCOUNT", "")
-SMTP_PASSWORD   = os.getenv("SMTP_PASSWORD") or os.getenv("EMAIL_PASSWORD", "")
-FROM_ADDRESS    = os.getenv("FROM_ADDRESS") or os.getenv("EMAIL_ACCOUNT", "")
-CONFIRM_SUBJECT = os.getenv("CONFIRM_SUBJECT", "Your Print Job Confirmation")
+from app.templates_engine import html_to_text
 
 
-def _send(to_email: str, subject: str, body: str, logger):
-    """Low-level send helper."""
-    if not SMTP_SERVER:
-        logger.warning("SMTP_SERVER not set — skipping email.")
-        return
+def send_mail(cfg, to_email: str, subject: str, body: str, logger, *, in_reply_to: str = "",
+              headers: dict | None = None, lang: str = "") -> bool:
+    if not cfg.smtp_server:
+        logger.warning("SMTP_SERVER not set — not sending mail to %s", to_email)
+        return False
 
     msg = EmailMessage()
     msg["Subject"] = subject
-    msg["From"]    = FROM_ADDRESS
-    msg["To"]      = to_email
+    msg["From"] = cfg.from_address
+    msg["To"] = to_email
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain=(cfg.from_address.rsplit("@", 1)[-1] or None))
+    # Avoid mail loops with other auto-responders (RFC 3834)
+    msg["Auto-Submitted"] = "auto-replied" if in_reply_to else "auto-generated"
+    if in_reply_to:
+        msg["In-Reply-To"] = in_reply_to
+        msg["References"] = in_reply_to
+    if lang:
+        msg["Content-Language"] = lang
+    for k, v in (headers or {}).items():
+        msg[k] = v
 
     if body.lstrip().startswith("<"):
-        msg.set_content("Please view this email in an HTML-capable client.")
+        msg.set_content(html_to_text(body))
         msg.add_alternative(body, subtype="html")
     else:
         msg.set_content(body)
 
     try:
-        with smtplib.SMTP(SMTP_SERVER, SMTP_PORT, timeout=20) as server:
-            server.starttls()
-            server.login(SMTP_USERNAME, SMTP_PASSWORD)
+        ctx = ssl.create_default_context()
+        if cfg.smtp_security == "ssl":
+            server = smtplib.SMTP_SSL(cfg.smtp_server, cfg.smtp_port, timeout=30, context=ctx)
+        else:
+            server = smtplib.SMTP(cfg.smtp_server, cfg.smtp_port, timeout=30)
+        with server:
+            if cfg.smtp_security == "starttls":
+                server.starttls(context=ctx)
+            if cfg.smtp_username and cfg.smtp_password:
+                server.login(cfg.smtp_username, cfg.smtp_password)
             server.send_message(msg)
-        logger.info(f"Email sent to {to_email} | subject: {subject}")
-    except Exception as exc:
-        logger.error(f"Failed to send email to {to_email}: {exc}")
+        logger.info("Mail sent to %s | subject: %s", to_email, subject)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.error("Failed to send mail to %s: %s", to_email, exc)
+        return False
 
 
-def send_confirmation(
-    to_email: str,
-    body: str,
-    filename: str,
-    logger,
-    subject_override: str = "",
-):
-    """Send a confirmation (or error notice) to the original sender."""
-    subject = subject_override or f"{CONFIRM_SUBJECT}: {filename}"
-    _send(to_email, subject, body, logger)
+def send_admin_alert(cfg, mail: dict, problems: list[dict], logger) -> None:
+    if not cfg.admin_email or not problems:
+        return
+    lines = ["mail2print — print problem report", "=" * 44,
+             f"Mail ID  : {mail['id']}", f"Sender   : {mail['sender']}",
+             f"Subject  : {mail['subject']}", f"Printer  : {cfg.printer_name}", ""]
+    for p in problems:
+        lines.append(f"- {p['filename']}: {p['status']} / {p['reason']}"
+                     f"{' / CUPS job ' + str(p['cups_job_id']) if p.get('cups_job_id') else ''}")
+        if p.get("detail"):
+            lines.append(f"    {p['detail']}")
+    lines += ["", "Hint: check the queue with 'lpstat -l -p <queue>' and the CUPS error log."]
+    send_mail(cfg, cfg.admin_email, f"[mail2print] Print problem — {mail['subject'][:60]}",
+              "\n".join(lines), logger)
 
 
-def send_admin_alert(
-    admin_email: str,
-    sender: str,
-    filename: str,
-    job_id: str,
-    error_detail: str,
-    logger,
-):
-    """Send a detailed error report to the configured admin address."""
-    body = (
-        f"email2Print — Print Job Error Report\n"
-        f"{'=' * 44}\n"
-        f"Job ID   : {job_id}\n"
-        f"Sender   : {sender}\n"
-        f"File     : {filename}\n"
-        f"Error    : {error_detail}\n\n"
-        f"Hint: Verify that the PRINTER_NAME env var matches the exact CUPS queue\n"
-        f"name. Run 'lpstat -p' inside the container to list all available queues.\n"
-    )
-    _send(admin_email, f"[email2Print] Print Error — Job {job_id}", body, logger)
+def notify_webhook(cfg, event: dict, logger) -> None:
+    """POST a small JSON document (works with Home Assistant webhooks, ntfy, Gotify, ...)."""
+    if not cfg.webhook_url:
+        return
+    data = json.dumps(event, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(cfg.webhook_url, data=data, method="POST", headers={
+        "Content-Type": "application/json", "Title": event.get("title", "mail2print"),
+    })
+    try:
+        urllib.request.urlopen(req, timeout=10).read()  # noqa: S310 - URL is admin configured
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Webhook failed: %s", exc)
