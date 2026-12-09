@@ -15,7 +15,7 @@ else
     echo "[entrypoint] CUPS_SERVER not set, using localhost."
 fi
 
-# ── normalize settings used by supervisord
+# ── normalize web UI settings
 case "$(echo "${WEBUI_ENABLED:-true}" | tr 'A-Z' 'a-z')" in
     false|0|no|off) export WEBUI_ENABLED=false ;;
     *) export WEBUI_ENABLED=true ;;
@@ -38,11 +38,11 @@ if [ "$(id -u)" = "0" ] && [ "${PUID:-1000}" != "0" ]; then
         exec setpriv --reuid="${PUID}" --regid="${PGID:-${PUID}}" --clear-groups \
             --inh-caps=-all,+net_bind_service --ambient-caps=-all,+net_bind_service \
             --bounding-set=-all,+net_bind_service \
-            /usr/bin/supervisord -n -c /etc/supervisor/conf.d/mail2print.conf
+            python -m app.run
     fi
     echo "[entrypoint] WARNING: CAP_NET_BIND_SERVICE not available; use WEBUI_PORT >= 1024 if the web UI fails to start"
     exec setpriv --reuid="${PUID}" --regid="${PGID:-${PUID}}" --clear-groups --inh-caps=-all \
-        /usr/bin/supervisord -n -c /etc/supervisor/conf.d/mail2print.conf
+        python -m app.run
 fi
 
-exec /usr/bin/supervisord -n -c /etc/supervisor/conf.d/mail2print.conf
+exec python -m app.run

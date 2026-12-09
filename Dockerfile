@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 # LibreOffice converts doc/docx/odt/xlsx/... to PDF before printing, because
-# CUPS has no filter for office formats. Adds roughly 400 MB to the image;
+# CUPS has no filter for office formats. Image ~960 MB instead of ~320 MB;
 # build with --build-arg INSTALL_LIBREOFFICE=false for a slim image without
 # office support (office attachments are then reported as not convertible).
 ARG INSTALL_LIBREOFFICE=true
@@ -14,7 +14,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     WEBUI_ENABLED=true
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends cups-client supervisor util-linux \
+ && apt-get install -y --no-install-recommends cups-client util-linux \
  && if [ "$INSTALL_LIBREOFFICE" = "true" ]; then \
       apt-get install -y --no-install-recommends \
         libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
@@ -31,10 +31,9 @@ COPY app/ app/
 # Shipped templates live outside the volume; the entrypoint installs/upgrades
 # them into /app/templates.
 COPY templates/ templates_default/
-COPY supervisord.conf /etc/supervisor/conf.d/mail2print.conf
 COPY entrypoint.sh /entrypoint.sh
 # Strip CR in case the build context was checked out with CRLF (Windows)
-RUN sed -i 's/\r$//' /entrypoint.sh /etc/supervisor/conf.d/mail2print.conf \
+RUN sed -i 's/\r$//' /entrypoint.sh \
  && chmod +x /entrypoint.sh \
  && mkdir -p /app/data /app/logs /app/templates
 
