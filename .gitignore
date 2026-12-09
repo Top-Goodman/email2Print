@@ -28,3 +28,4 @@ venv/
 .idea/
 *.swp
 *.swo
+test-output/

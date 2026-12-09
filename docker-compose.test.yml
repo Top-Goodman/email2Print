@@ -1,0 +1,103 @@
+# ══════════════════════════════════════════════════════════════════════════════
+# Local, fully simulated test environment for mail2print.
+#
+# Works on Docker Desktop (Windows/macOS) because it uses a bridge network
+# instead of network_mode: host. Nothing here talks to real mail servers or
+# printers:
+#   greenmail   IMAP/IMAPS/SMTP test mail server (mailboxes in memory)
+#   smtp-relay  STARTTLS+AUTH submission port (587) that forwards to greenmail
+#   cups        CUPS with a virtual PDF printer (cups-pdf) and a fault backend
+#   mail2print  built from this checkout
+#
+#   docker compose -f docker-compose.test.yml up -d --build
+#   python tests/e2e/run_e2e.py
+#
+# Printed PDFs land in ./test-output/printed, mail2print data in ./test-output/m2p
+# ══════════════════════════════════════════════════════════════════════════════
+name: mail2print-test
+
+services:
+  certgen:
+    image: alpine:3.20
+    command: ["/bin/sh", "/gen.sh"]
+    volumes:
+      - ./tests/e2e/certgen/gen.sh:/gen.sh:ro
+      - certs:/certs
+
+  greenmail:
+    image: greenmail/standalone:2.1.8
+    depends_on:
+      certgen:
+        condition: service_completed_successfully
+    environment:
+      GREENMAIL_OPTS: >-
+        -Dgreenmail.setup.test.all
+        -Dgreenmail.hostname=0.0.0.0
+        -Dgreenmail.users=print:print-secret@example.test,alice:alice-secret@example.test,bob:bob-secret@example.test,mallory:mallory-secret@evil.test,admin:admin-secret@example.test
+        -Dgreenmail.users.login=email
+        -Dgreenmail.tls.keystore.file=/certs/greenmail.p12
+        -Dgreenmail.tls.keystore.password=changeit
+        -Dgreenmail.verbose
+    volumes:
+      - certs:/certs:ro
+    ports:
+      - "3025:3025"   # SMTP (+STARTTLS)
+      - "3143:3143"   # IMAP
+      - "3993:3993"   # IMAPS
+      - "8080:8080"   # GreenMail REST API (purge mailboxes etc.)
+
+  smtp-relay:
+    # STARTTLS + AUTH submission port in front of GreenMail (which has no STARTTLS)
+    build: ./tests/e2e/smtp-relay
+    image: mail2print-test-smtp-relay
+    depends_on:
+      - greenmail
+    environment:
+      RELAY_USERS: print@example.test:print-secret
+    volumes:
+      - certs:/certs:ro
+    ports:
+      - "5870:587"
+
+  cups:
+    build: ./tests/e2e/cups
+    image: mail2print-test-cups
+    hostname: cups
+    environment:
+      # CUPS only accepts requests whose Host: header matches its ServerName/ServerAlias
+      CUPS_HOSTNAME: cups
+      CUPS_ADMIN_USER: admin
+      CUPS_ADMIN_PASSWORD: test-only-cups-password
+      CUPS_REMOTE_ADMIN: "yes"
+      CUPS_WEBINTERFACE: "yes"
+      CUPS_SHARE_PRINTERS: "yes"
+      CUPS_LOGLEVEL: info
+      # testprinter: virtual PDF printer; its device URI is switched by
+      # tests/e2e/printer_mode.py to simulate faults (offline, aborted, ...).
+      CUPS_LPADMIN_PRINTER1: lpadmin -p testprinter -E -v cups-pdf:/ -P /usr/share/ppd/cups-pdf/CUPS-PDF_opt.ppd -o printer-error-policy=abort-job
+      # faultprinter: always uses the simulated backend (manual experiments).
+      CUPS_LPADMIN_PRINTER2: lpadmin -p faultprinter -E -v simfail:/abort -P /usr/share/ppd/cups-pdf/CUPS-PDF_opt.ppd -o printer-error-policy=abort-job
+    volumes:
+      - ./test-output/printed:/output
+    ports:
+      - "6310:631"
+
+  mail2print:
+    build: .
+    image: mail2print:test
+    depends_on:
+      - greenmail
+      - smtp-relay
+      - cups
+    env_file:
+      - ./tests/e2e/mail2print.test.env
+    volumes:
+      - certs:/certs:ro
+      - ./test-output/m2p/data:/app/data
+      - ./test-output/m2p/logs:/app/logs
+      - ./test-output/m2p/templates:/app/templates
+    ports:
+      - "6350:635"
+
+volumes:
+  certs:
