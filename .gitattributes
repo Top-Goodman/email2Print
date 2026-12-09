@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+entrypoint.sh text eol=lf
+tests/e2e/cups/simfail text eol=lf
+*.conf text eol=lf
+Dockerfile text eol=lf
