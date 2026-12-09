@@ -1,6 +1,8 @@
-imapclient
-fastapi
-uvicorn[standard]
-jinja2
-python-multipart
-aiofiles
+# Pinned: an unpinned Starlette update already broke the web UI once (c851c0d).
+# Update deliberately, then run the tests (pytest + tests/e2e).
+IMAPClient==4.3.0
+fastapi==0.166.0
+starlette==1.10.0
+pydantic==2.14.4
+uvicorn[standard]==0.56.0
+Jinja2==3.1.6
