@@ -69,14 +69,14 @@ def test_aborted_and_canceled_are_failures(env):
 def test_timeout_reports_unknown_not_success(env):
     cfg, db, _, box = env
     handle(Processor(cfg, db, LOG), td.mail_pdfs(ALICE, "t", 1))
-    ipp = FakeIPP({1: 3}, printer_state=5, printer_message="filter noise")
+    ipp = FakeIPP({1: 3}, printer_state=5, printer_message="switched off for maintenance")
     ipp.reasons = ["paused"]
     tracker = JobTracker(cfg, db, LOG, client=ipp)
     tracker.tick()
     assert box == []
     tracker.tick(now=datetime.now() + timedelta(seconds=cfg.print_timeout + 1))
     assert box[0].headers["X-Mail2Print-Status"] == "printed=0; failed=0; skipped=0; unknown=1"
-    assert "printer stopped (paused): filter noise" in box[0].body
+    assert "printer stopped (paused): switched off for maintenance" in box[0].body
     assert box[0].subject.startswith("Druckstatus unklar")
 
 
