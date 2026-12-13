@@ -1,0 +1,19 @@
+# Upgrade test: run mail2print with an old-style configuration on named
+# volumes (root-owned, like on a Linux host), first with the old image, then
+# with the new one.
+#   M2P_IMAGE=mail2print:old docker compose -f docker-compose.test.yml -f tests/e2e/upgrade/docker-compose.upgrade.yml up -d --no-build mail2print
+services:
+  mail2print:
+    image: ${M2P_IMAGE:-mail2print:test}
+    env_file: !override
+      - ./tests/e2e/upgrade/legacy.env
+    volumes: !override
+      - certs:/certs:ro
+      - upgrade-data:/app/data
+      - upgrade-logs:/app/logs
+      - upgrade-templates:/app/templates
+
+volumes:
+  upgrade-data:
+  upgrade-logs:
+  upgrade-templates:

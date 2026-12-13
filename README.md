@@ -99,13 +99,14 @@ The Mail2Print web UI is at `http://<your-server-ip>:635`.
 | `SMTP_SERVER` | empty | SMTP server; empty disables all outgoing mail |
 | `SMTP_PORT` | `587` | SMTP port |
 | `SMTP_SECURITY` | from port | `starttls` (587), `ssl` (465) or `none` |
+| `SMTP_TLS_VERIFY` | `true` | Verify the SMTP server certificate. `false` only for self-signed certificates (older versions never verified) |
 | `SMTP_USERNAME` / `SMTP_PASSWORD` | IMAP credentials | SMTP login |
 | `FROM_ADDRESS` | `EMAIL_ACCOUNT` | Sender address of confirmations |
 | `CONFIRM_TEMPLATE` | `default_en.j2` | Template (`default_de.j2`, `default_en.j2`, `default_es.j2`, `fancy.j2`, own) |
 | `CONFIRM_SUBJECT` | empty | Fixed subject prefix. Empty: localized subject from the template. |
 | `SEND_NO_ATTACHMENT_NOTICE` | `true` | Tell the sender when a mail contained nothing printable |
 | `ALLOWED_SENDERS` | empty | Comma separated addresses or domains (`@example.com`). Old name `ALLOWED_RECIPIENTS` still works. |
-| `ALLOW_ALL_SENDERS` | `false` | Must be `true` to print for anyone when `ALLOWED_SENDERS` is empty |
+| `ALLOW_ALL_SENDERS` | unset | `false`: with an empty `ALLOWED_SENDERS` nothing is printed (shipped in `.env.example`). Unset: an empty list prints for everyone like older versions, with a security warning in the log |
 | `REQUIRE_SENDER_AUTH` | `false` | Only accept mails with DMARC pass or aligned DKIM/SPF pass |
 | `TRUSTED_AUTHSERV_ID` | empty | authserv-id of your provider's `Authentication-Results` header (recommended with the option above) |
 | `ALLOWED_ATTACHMENT_TYPES` | `pdf,png,jpg,jpeg,docx` | Allowed file extensions |
@@ -121,13 +122,14 @@ The Mail2Print web UI is at `http://<your-server-ip>:635`.
 | `WEBUI_ENABLED` | `true` | Start the web UI |
 | `WEBUI_PORT` | `635` | Web UI port |
 | `WEBUI_PASSWORD` | empty | Protect the web UI with HTTP Basic auth (user `WEBUI_USERNAME`, default `admin`) |
-| `PUID` / `PGID` | `1000` | User the app runs as (`0` = root, old behaviour) |
+| `PUID` / `PGID` | `1000` | User the app runs as (`0` = root, old behaviour). If the volumes cannot be made writable for it, the app falls back to root with a warning |
 | `LOG_MAX_MB` / `LOG_BACKUPS` | `5` / `5` | Log rotation of `logs/email2print.log` |
 
 ## Security notes
 
-- **Set `ALLOWED_SENDERS`.** The `From` header is trivially forged; with an empty list nothing is printed
-  unless you explicitly set `ALLOW_ALL_SENDERS=true`. Mails from other senders get no reply (no backscatter).
+- **Set `ALLOWED_SENDERS` and `ALLOW_ALL_SENDERS=false`.** Without a list anyone who knows the address can
+  print (kept for existing installations, logged as a security warning). Mails from other senders get no
+  reply (no backscatter).
 - For stronger protection set `REQUIRE_SENDER_AUTH=true` and `TRUSTED_AUTHSERV_ID` to the host name your mail
   provider writes into `Authentication-Results` (look at the headers of a received mail). Without the id only
   the topmost header is trusted.
@@ -216,14 +218,38 @@ The job did not finish within `PRINT_TIMEOUT`. Check whether the printer is on a
 
 ### Nothing is printed and the log says "Refusing to process mail"
 
-Set `ALLOWED_SENDERS` (or `ALLOW_ALL_SENDERS=true`). Mails stay unread until then.
+`ALLOW_ALL_SENDERS=false` is set but `ALLOWED_SENDERS` is empty. Fill in `ALLOWED_SENDERS`. Mails stay unread
+until then.
+
+### Confirmations are not sent: "SMTP server certificate not trusted"
+
+The SMTP certificate is now verified. Use the host name from the certificate in `SMTP_SERVER`, or set
+`SMTP_TLS_VERIFY=false` for a self-signed certificate. Failed confirmations are retried for about 4 hours.
 
 ### The web UI does not open
 
 Make sure port `635` (or `WEBUI_PORT`) is reachable and the container is healthy: `docker compose ps`.
 
-### Upgrading from the version with `jobs.json`
+### Upgrading an existing installation
 
-The job history is imported into SQLite (`data/mail2print.db`) on first start; the old file is renamed to
-`jobs.json.migrated`. `ALLOWED_RECIPIENTS` keeps working but should be renamed to `ALLOWED_SENDERS`.
-`CUPS_ADMIN_PASSWORD` must now be set explicitly.
+An existing `.env` keeps working; `git pull && docker compose up -d --build` is enough. Tested by running the
+old version (`c851c0d`) with a config made from the old `.env.example`, then switching only the image:
+
+- job history: `data/jobs.json` is imported into SQLite (`data/mail2print.db`) and kept as `jobs.json.migrated`;
+- templates: your edited templates are not touched and keep working (`filename`, `status`, `job_id` still exist;
+  `filename` now lists all files of the mail). Shipped templates you never edited (including `default.j2`) are
+  upgraded to the summary version. An active template that no longer exists is set aside as
+  `active_template.txt.bak`;
+- `ALLOWED_RECIPIENTS` keeps working (rename it to `ALLOWED_SENDERS` when convenient); an empty list keeps
+  printing for everyone as before, with a warning;
+- `CONFIRM_SUBJECT` from your `.env` is still used (now followed by the mail subject instead of the file name);
+- volumes are chowned to `PUID:PGID` (1000); if that is not possible the app runs as root as before;
+- mails stay in the inbox (marked read) unless you set `IMAP_PRINTED_FOLDER` / `IMAP_FAILED_FOLDER`.
+
+What can need action:
+- `CUPS_ADMIN_PASSWORD` must be set in `.env` (the old `.env.example` already contained it; only setups that
+  relied on the built-in `changeme` default have to add it);
+- SMTP servers with a self-signed certificate: set `SMTP_TLS_VERIFY=false`;
+- new default limits: files over 25 MB and more than 20 attachments per mail are skipped and reported
+  (`MAX_ATTACHMENT_MB=0`, `MAX_ATTACHMENTS_PER_MAIL=0` restore "unlimited");
+- small images embedded in the HTML body (signature logos) are no longer printed.

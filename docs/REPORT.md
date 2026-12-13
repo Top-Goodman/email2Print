@@ -96,8 +96,8 @@ and never as success. Jobs are not cancelled at the timeout, so a printer that c
   (`app/run.py`) starts/restarts worker and web UI with inherited stdout.
 - **Inline images:** images referenced via `cid:` in the HTML body and smaller than `INLINE_IMAGE_MAX_KB`
   (200 KB) are skipped. Larger ones are printed, because iPhone/Apple Mail embeds attached photos the same way.
-- **Sender check:** `ALLOWED_SENDERS` (old name still works, warning). Empty list → nothing is printed and the
-  worker leaves the mails unread (healthcheck turns unhealthy) unless `ALLOW_ALL_SENDERS=true`.
+- **Sender check:** `ALLOWED_SENDERS` (old name still works, warning). With `ALLOW_ALL_SENDERS=false` and an
+  empty list nothing is printed and the mails stay unread; see section 5 for the compatibility default.
   `REQUIRE_SENDER_AUTH` trusts only the `Authentication-Results` header of `TRUSTED_AUTHSERV_ID` (or the
   topmost one), because senders can add forged ones.
 - **Confirmation retries:** if SMTP fails the confirmation is retried with backoff (1 min … 60 min,
@@ -105,7 +105,36 @@ and never as success. Jobs are not cancelled at the timeout, so a printer that c
 - **IMAP folders:** `IMAP_PRINTED_FOLDER` / `IMAP_FAILED_FOLDER` default to empty (old behaviour: mark read)
   to avoid surprising existing users; the test environment uses `Printed` / `Failed`.
 
-## 5. Phase 3 ideas – evaluation
+## 5. Upgrade of an existing installation
+
+Tested by running the old image (`c851c0d`) with a configuration as created from the old `.env.example`
+(empty `ALLOWED_RECIPIENTS`, `CONFIRM_TEMPLATE=default.j2`, `CONFIRM_SUBJECT` set, none of the new variables,
+root-owned named volumes), creating history, editing `fancy.j2` in the old web UI and activating
+`default.j2` – then switching only the image (`tests/e2e/upgrade/`):
+
+| Item | Result |
+|---|---|
+| Start | healthy, runs as uid 1000, volumes chowned |
+| `jobs.json` (5 jobs) | migrated to SQLite, kept as `jobs.json.migrated` |
+| edited `fancy.j2` | untouched; when activated it renders with the legacy variables (all 4 file names in one mail) |
+| unmodified `default*.j2` | upgraded; `default.j2` kept (it is the configured template) |
+| active template `default.j2` | still active |
+| empty `ALLOWED_RECIPIENTS` | prints for everyone as before + security warning in the log |
+| `CONFIRM_SUBJECT` | still used: "Your print job was processed: <mail subject>" |
+| Mail handling | 4 PDFs → 1 confirmation; docx printed; mails stay in INBOX (no folders configured) |
+| volumes not chown-able (`--cap-drop CHOWN`) | falls back to running as root with a warning |
+
+Compatibility decisions made for this (deviating from the first version of this branch):
+- an empty sender list only blocks printing when `ALLOW_ALL_SENDERS=false` is set explicitly (shipped in
+  `.env.example`, so new installations are closed by default);
+- `SMTP_TLS_VERIFY=false` exists for self-signed SMTP servers (the old code did not verify at all);
+- `default.j2` is upgraded instead of removed; a stale `active_template.txt` is renamed, not deleted.
+
+Remaining required action: `CUPS_ADMIN_PASSWORD` must be present in `.env` (only missing if the old
+`changeme` default was relied on). Behaviour changes users may notice: 25 MB / 20 attachments default limits,
+signature logos not printed, SMTP certificate verification.
+
+## 6. Phase 3 ideas – evaluation
 
 | Idea | Decision |
 |---|---|
@@ -127,7 +156,7 @@ Further findings while testing:
 - `fancy.j2` loaded Google Fonts – removed (tracking pixel-like external request in every mail).
 - The web UI still loads Tailwind/CodeMirror from CDNs; works offline only partially. Proposal: vendor them.
 
-## 6. Open points / not verified
+## 7. Open points / not verified
 
 - Real hardware was not used; behaviour of a specific printer (what it reports via IPP) may differ.
 - Very large or complex office documents: conversion time limit is `CONVERT_TIMEOUT` (120 s); not load-tested.
