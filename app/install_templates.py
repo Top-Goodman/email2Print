@@ -5,8 +5,9 @@
   edited by the user) are upgraded to the new multi-file versions
 * edited templates are left alone; old single-file templates keep working
   because `filename`/`status` are still provided to them
+* default.j2 (old copy of default_en.j2) is kept and upgraded the same way
 * active_template.txt pointing to a template that no longer exists
-  (e.g. the removed default.html) is reset
+  (e.g. the removed default.html) is set aside as active_template.txt.bak
 """
 from __future__ import annotations
 
@@ -41,19 +42,21 @@ def install(src_dir: str, dst_dir: str, data_dir: str, log=print) -> None:
         elif _hash(dst) in OLD_DEFAULTS:
             shutil.copyfile(src, dst)
             log(f"[templates] upgraded unmodified {name} to the summary version")
-    # default.j2 was an unmodified duplicate of default_en.j2 -> remove when untouched
+    # default.j2 was shipped as a copy of default_en.j2. It may be configured as
+    # CONFIRM_TEMPLATE, so keep it and upgrade it to the new English version.
     legacy = os.path.join(dst_dir, "default.j2")
     if os.path.exists(legacy) and _hash(legacy) in OLD_DEFAULTS:
-        os.remove(legacy)
-        log("[templates] removed unmodified legacy default.j2 (same as default_en.j2)")
+        shutil.copyfile(os.path.join(src_dir, "default_en.j2"), legacy)
+        log("[templates] upgraded unmodified default.j2 (English summary version)")
 
     active = os.path.join(data_dir, "active_template.txt")
     if os.path.exists(active):
         with open(active, encoding="utf-8") as f:
             name = f.read().strip()
         if name and not os.path.exists(os.path.join(dst_dir, name)):
-            os.remove(active)
-            log(f"[templates] active template {name!r} no longer exists, using CONFIRM_TEMPLATE")
+            os.replace(active, active + ".bak")
+            log(f"[templates] active template {name!r} no longer exists, using CONFIRM_TEMPLATE "
+                f"(old setting kept as active_template.txt.bak)")
 
 
 if __name__ == "__main__":
