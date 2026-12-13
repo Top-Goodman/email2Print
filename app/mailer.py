@@ -41,6 +41,9 @@ def send_mail(cfg, to_email: str, subject: str, body: str, logger, *, in_reply_t
 
     try:
         ctx = ssl.create_default_context()
+        if not cfg.smtp_tls_verify:
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
         if cfg.smtp_security == "ssl":
             server = smtplib.SMTP_SSL(cfg.smtp_server, cfg.smtp_port, timeout=30, context=ctx)
         else:
@@ -53,6 +56,11 @@ def send_mail(cfg, to_email: str, subject: str, body: str, logger, *, in_reply_t
             server.send_message(msg)
         logger.info("Mail sent to %s | subject: %s", to_email, subject)
         return True
+    except ssl.SSLCertVerificationError as exc:
+        logger.error("Failed to send mail to %s: SMTP server certificate not trusted (%s). Use the server's "
+                     "host name from its certificate, or set SMTP_TLS_VERIFY=false for a self-signed "
+                     "certificate (the version before this one did not verify at all).", to_email, exc)
+        return False
     except Exception as exc:  # noqa: BLE001
         logger.error("Failed to send mail to %s: %s", to_email, exc)
         return False
