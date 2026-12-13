@@ -26,9 +26,22 @@ mkdir -p /app/data /app/logs /app/templates
 python -m app.install_templates /app/templates_default /app/templates /app/data
 
 # ── drop root privileges (PUID=0 keeps the old behaviour)
+can_write_as() {
+    for d in /app/data /app/logs /app/templates; do
+        setpriv --reuid="$1" --regid="$2" --clear-groups sh -c "touch '$d/.m2p-write-test' && rm -f '$d/.m2p-write-test'" \
+            2>/dev/null || return 1
+    done
+}
+
 if [ "$(id -u)" = "0" ] && [ "${PUID:-1000}" != "0" ]; then
     chown -R "${PUID}:${PGID:-${PUID}}" /app/data /app/logs /app/templates 2>/dev/null || \
         echo "[entrypoint] WARNING: could not chown volumes to ${PUID}:${PGID}"
+    if ! can_write_as "${PUID}" "${PGID:-${PUID}}"; then
+        # e.g. rootless Docker or NAS/SMB mounts without chown support: keep
+        # the old behaviour instead of failing.
+        echo "[entrypoint] WARNING: volumes are not writable for uid ${PUID}; running as root like before. Set PUID=0 to silence this."
+        exec python -m app.run
+    fi
     echo "[entrypoint] Running as uid ${PUID} gid ${PGID:-${PUID}}"
     # Keep CAP_NET_BIND_SERVICE so the web UI can still bind port 635 (< 1024)
     # with network_mode: host. Falls back to plain privilege drop if the
