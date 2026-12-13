@@ -108,7 +108,7 @@ def main() -> None:
         c.execute("UPDATE mails SET status='waiting' WHERE status='processing'")
 
     if not cfg.allowed_senders and not cfg.allow_all_senders:
-        log.error("Refusing to process mail: set ALLOWED_SENDERS (or ALLOW_ALL_SENDERS=true). "
+        log.error("Refusing to process mail: ALLOW_ALL_SENDERS=false but ALLOWED_SENDERS is empty. "
                   "Mails stay unread in the inbox until then.")
         while True:
             time.sleep(3600)

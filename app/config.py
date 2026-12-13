@@ -56,6 +56,7 @@ class Config:
     smtp_server: str = ""
     smtp_port: int = 587
     smtp_security: str = "starttls"       # starttls | ssl | none
+    smtp_tls_verify: bool = True
     smtp_username: str = ""
     smtp_password: str = ""
     from_address: str = ""
@@ -143,6 +144,7 @@ def load_config(env: Mapping[str, str] | None = None, *, require_mail: bool = Tr
     c.smtp_server = g("SMTP_SERVER")
     c.smtp_port = _int(env, "SMTP_PORT", 587)
     c.smtp_security = g("SMTP_SECURITY", "ssl" if c.smtp_port == 465 else "starttls").lower()
+    c.smtp_tls_verify = _bool(env.get("SMTP_TLS_VERIFY"), default=True)
     c.smtp_username = g("SMTP_USERNAME") or c.email_account
     c.smtp_password = env.get("SMTP_PASSWORD") or c.email_password
     c.from_address = g("FROM_ADDRESS") or c.email_account
@@ -170,7 +172,10 @@ def load_config(env: Mapping[str, str] | None = None, *, require_mail: bool = Tr
     elif (env.get("ALLOWED_RECIPIENTS") or "").strip():
         c.allowed_senders = _list(env.get("ALLOWED_RECIPIENTS"))
         c.warnings.append("ALLOWED_RECIPIENTS is deprecated, please rename it to ALLOWED_SENDERS.")
-    c.allow_all_senders = _bool(env.get("ALLOW_ALL_SENDERS"))
+    # Unset = compatibility with installations from before ALLOWED_SENDERS was
+    # enforced: an empty list keeps printing for everyone (with a warning).
+    # New installations get ALLOW_ALL_SENDERS=false from .env.example.
+    c.allow_all_senders = _bool(env.get("ALLOW_ALL_SENDERS"), default=True)
     c.require_sender_auth = _bool(env.get("REQUIRE_SENDER_AUTH"))
     c.trusted_authserv_id = g("TRUSTED_AUTHSERV_ID").lower()
 
@@ -195,8 +200,8 @@ def load_config(env: Mapping[str, str] | None = None, *, require_mail: bool = Tr
 
     if not c.allowed_senders:
         if c.allow_all_senders:
-            c.warnings.append("ALLOW_ALL_SENDERS=true: anyone who knows the address can print "
-                              "and will receive confirmations.")
+            c.warnings.append("SECURITY: no ALLOWED_SENDERS configured — anyone who knows the address can print "
+                              "and will receive confirmations. Set ALLOWED_SENDERS (and ALLOW_ALL_SENDERS=false).")
         else:
             c.warnings.append("No ALLOWED_SENDERS configured: nothing will be printed. Set ALLOWED_SENDERS "
                               "(or ALLOW_ALL_SENDERS=true if you really want an open printer).")

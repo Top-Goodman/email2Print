@@ -94,10 +94,12 @@ def test_config_sender_lists():
     assert c.sender_allowed("alice@example.test") and c.sender_allowed("bob@firma.test")
     assert not c.sender_allowed("bob@evil.test") and not c.sender_allowed("x@sub.firma.test")
     assert any("deprecated" in w for w in c.warnings)
+    # unset: old behaviour (open printer) with a security warning
     c = load_config(env)
+    assert c.sender_allowed("anyone@x.test") and any("SECURITY" in w for w in c.warnings)
+    # explicitly false (what .env.example ships): nothing is printed
+    c = load_config(dict(env, ALLOW_ALL_SENDERS="false"))
     assert not c.sender_allowed("anyone@x.test") and any("nothing will be printed" in w for w in c.warnings)
-    c = load_config(dict(env, ALLOW_ALL_SENDERS="true"))
-    assert c.sender_allowed("anyone@x.test")
     with pytest.raises(ConfigError):
         load_config({"IMAP_SERVER": "x"})
     with pytest.raises(ConfigError):
@@ -136,5 +138,6 @@ def test_install_templates_upgrades_only_untouched(tmp_path):
     assert "jobs" in (dst / "default_en.j2").read_text(encoding="utf-8")       # upgraded
     assert (dst / "default_de.j2").read_text() == "my own edited template {{ filename }}"  # kept
     assert (dst / "default_es.j2").exists()                                    # installed
-    assert not (dst / "default.j2").exists()                                   # legacy duplicate removed
-    assert not (data / "active_template.txt").exists()                         # stale override reset
+    assert "jobs" in (dst / "default.j2").read_text(encoding="utf-8")         # kept + upgraded (may be configured)
+    assert not (data / "active_template.txt").exists()                         # stale override set aside
+    assert (data / "active_template.txt.bak").read_text() == "default.html"
